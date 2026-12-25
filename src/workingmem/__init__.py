@@ -18,6 +18,7 @@ import tyro
 
 
 # 3rd party packages
+import torch
 import wandb
 from dacite import from_dict
 
@@ -192,6 +193,12 @@ def main(config: MainConfig):
             config=config,
             dir=str(Path("~/scratch/wandb").expanduser().resolve()),
         )
+        # on the cluster, fail right away rather than silently training on the CPU
+        # until the job hits its time limit
+        if "SLURM_JOB_ID" in os.environ and not torch.cuda.is_available():
+            raise RuntimeError(
+                "No usable GPU on this node, stopping instead of training on CPU"
+            )
 
     # set up the dataset
     _logger.info(f"loading datasets using {config.dataset}")
@@ -371,7 +378,12 @@ def main(config: MainConfig):
                 )
                 break  # if training succeeded, we can break out of the loop
             except RuntimeError as e:
-                if "CUDA out of memory. Tried to allocate" in str(e):
+                # CUBLAS allocates GPU memory outside of PyTorch, so when the GPU is
+                # full it reports running out of memory with a different message
+                if (
+                    "CUDA out of memory. Tried to allocate" in str(e)
+                    or "CUBLAS_STATUS_ALLOC_FAILED" in str(e)
+                ):
                     _logger.info(str(e))
                     _logger.warning(
                         f"⚠ batch size {config.trainer.batch_size} is too large, reducing it by half to {config.trainer.batch_size // 2} and retrying"
